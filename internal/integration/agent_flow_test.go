@@ -9,10 +9,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"dev-agent/internal/api"
+	"dev-agent/internal/files"
 	"dev-agent/internal/jobs"
 	"dev-agent/internal/systemctl"
 )
@@ -62,7 +66,7 @@ func (r runnerAdapter) Run(ctx context.Context, action jobs.Action, unit string)
 	return jobs.RunResult{ExitCode: res.ExitCode, Stdout: res.Stdout, Stderr: res.Stderr}, err
 }
 
-func newTestServer(t *testing.T, exec fakeExecutor, timeout time.Duration) (*httptest.Server, *jobs.Scheduler) {
+func newTestServer(t *testing.T, exec fakeExecutor, timeout time.Duration, fileService api.FileService) (*httptest.Server, *jobs.Scheduler) {
 	t.Helper()
 	client := systemctl.NewClient(exec)
 	scheduler := jobs.NewScheduler(jobs.Config{
@@ -72,7 +76,7 @@ func newTestServer(t *testing.T, exec fakeExecutor, timeout time.Duration) (*htt
 		Retention:       time.Hour,
 		CleanupInterval: time.Hour,
 	}, runnerAdapter{client: client}, nil)
-	h := api.NewHandlers(scheduler, client, slog.Default())
+	h := api.NewHandlers(scheduler, client, fileService, slog.Default())
 	router := api.NewRouter(h, nil, nil)
 	return httptest.NewServer(router), scheduler
 }
@@ -107,7 +111,7 @@ func waitForJobState(t *testing.T, baseURL string, jobID string) jobs.Job {
 
 func TestIntegrationJobSuccessFailureAndTimeout(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
-		srv, scheduler := newTestServer(t, fakeExecutor{}, 2*time.Second)
+		srv, scheduler := newTestServer(t, fakeExecutor{}, 2*time.Second, nil)
 		defer srv.Close()
 		defer scheduler.Close()
 
@@ -128,7 +132,7 @@ func TestIntegrationJobSuccessFailureAndTimeout(t *testing.T) {
 	})
 
 	t.Run("failed", func(t *testing.T) {
-		srv, scheduler := newTestServer(t, fakeExecutor{failAction: map[string]bool{"restart": true}}, 2*time.Second)
+		srv, scheduler := newTestServer(t, fakeExecutor{failAction: map[string]bool{"restart": true}}, 2*time.Second, nil)
 		defer srv.Close()
 		defer scheduler.Close()
 
@@ -146,7 +150,7 @@ func TestIntegrationJobSuccessFailureAndTimeout(t *testing.T) {
 	})
 
 	t.Run("timeout", func(t *testing.T) {
-		srv, scheduler := newTestServer(t, fakeExecutor{delayByAction: map[string]time.Duration{"restart": 200 * time.Millisecond}}, 50*time.Millisecond)
+		srv, scheduler := newTestServer(t, fakeExecutor{delayByAction: map[string]time.Duration{"restart": 200 * time.Millisecond}}, 50*time.Millisecond, nil)
 		defer srv.Close()
 		defer scheduler.Close()
 
@@ -165,7 +169,7 @@ func TestIntegrationJobSuccessFailureAndTimeout(t *testing.T) {
 }
 
 func TestIntegrationStatusEndpoint(t *testing.T) {
-	srv, scheduler := newTestServer(t, fakeExecutor{}, 2*time.Second)
+	srv, scheduler := newTestServer(t, fakeExecutor{}, 2*time.Second, nil)
 	defer srv.Close()
 	defer scheduler.Close()
 
@@ -180,5 +184,47 @@ func TestIntegrationStatusEndpoint(t *testing.T) {
 	_ = resp.Body.Close()
 	if status.ActiveState != "active" {
 		t.Fatalf("unexpected status: %+v", status)
+	}
+}
+
+func TestIntegrationFileReadWrite(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "config.yaml")
+	if err := os.WriteFile(target, []byte("k: v\n"), 0o640); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+	fileService, err := files.NewService([]string{root}, 10*1024*1024)
+	if err != nil {
+		t.Fatalf("new file service: %v", err)
+	}
+
+	srv, scheduler := newTestServer(t, fakeExecutor{}, 2*time.Second, fileService)
+	defer srv.Close()
+	defer scheduler.Close()
+
+	readResp, err := http.Post(srv.URL+"/v1/files/read", "application/json", strings.NewReader(fmt.Sprintf(`{"path":%q}`, target)))
+	if err != nil {
+		t.Fatalf("read request: %v", err)
+	}
+	if readResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected read status 200, got %d", readResp.StatusCode)
+	}
+	_ = readResp.Body.Close()
+
+	writeResp, err := http.Post(srv.URL+"/v1/files/write", "application/json", strings.NewReader(fmt.Sprintf(`{"path":%q,"content":"changed: true\n"}`, target)))
+	if err != nil {
+		t.Fatalf("write request: %v", err)
+	}
+	if writeResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected write status 200, got %d", writeResp.StatusCode)
+	}
+	_ = writeResp.Body.Close()
+
+	b, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("read written file: %v", err)
+	}
+	if string(b) != "changed: true\n" {
+		t.Fatalf("unexpected file content: %q", string(b))
 	}
 }

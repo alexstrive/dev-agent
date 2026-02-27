@@ -9,6 +9,8 @@
 - `POST /v1/units/{unit}/restart`
 - `GET /v1/units/{unit}/status`
 - `GET /v1/jobs/{job_id}`
+- `POST /v1/files/read` (when `file_api.enabled=true`)
+- `POST /v1/files/write` (when `file_api.enabled=true`)
 - `GET /healthz`
 - `GET /metrics` (when enabled)
 
@@ -36,6 +38,14 @@ Environment overrides:
 - `DEV_AGENT_JOBS_RETENTION`
 - `DEV_AGENT_LOG_LEVEL`
 - `DEV_AGENT_METRICS_ENABLED`
+- `DEV_AGENT_TLS_ENABLED`
+- `DEV_AGENT_TLS_CERT_FILE`
+- `DEV_AGENT_TLS_KEY_FILE`
+- `DEV_AGENT_TLS_CLIENT_CA_FILE`
+- `DEV_AGENT_TLS_CLIENT_AUTH_MODE`
+- `DEV_AGENT_FILE_API_ENABLED`
+- `DEV_AGENT_FILE_API_ALLOWED_ROOTS`
+- `DEV_AGENT_FILE_API_MAX_FILE_SIZE_BYTES`
 
 ## API examples
 
@@ -44,7 +54,24 @@ curl -sS http://127.0.0.1:8080/healthz
 curl -sS -X POST http://127.0.0.1:8080/v1/units/sshd.service/restart
 curl -sS http://127.0.0.1:8080/v1/units/sshd.service/status
 curl -sS http://127.0.0.1:8080/v1/jobs/<job_id>
+curl -sS -X POST http://127.0.0.1:8080/v1/files/read -d '{"path":"/etc/dev-agent/config.yaml"}'
+curl -sS -X POST http://127.0.0.1:8080/v1/files/write -d '{"path":"/etc/dev-agent/config.yaml","content":"key: value\n"}'
 ```
+
+## TLS and optional mTLS
+
+To enable HTTPS, set:
+
+- `tls.enabled: true`
+- `tls.cert_file`
+- `tls.key_file`
+
+For optional client certificates (optional mTLS), set:
+
+- `tls.client_ca_file` to your client CA bundle
+- `tls.client_auth_mode: verify_if_given`
+
+With `verify_if_given`, clients without certificates are still allowed, and clients that provide a certificate must present one signed by the configured CA.
 
 ## Install as systemd service
 
@@ -59,4 +86,6 @@ sudo systemctl enable --now dev-agent
 
 ## Security note
 
-v1 is intentionally local-only by default (`127.0.0.1`) and does not include API authentication. The service is expected to run as root.
+v1 does not include API authentication. Use TLS and client certificate controls as needed for your environment. The service is expected to run as root.
+
+File APIs are disabled by default and should only be enabled with a tight `file_api.allowed_roots` allowlist.

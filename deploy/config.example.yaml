@@ -14,3 +14,18 @@ log:
 
 metrics:
   enabled: true
+
+tls:
+  enabled: false
+  cert_file: "/etc/dev-agent/tls/server.crt"
+  key_file: "/etc/dev-agent/tls/server.key"
+  client_ca_file: "/etc/dev-agent/tls/client-ca.crt"
+  # none | request | require_any | verify_if_given | require_and_verify
+  # verify_if_given is optional mTLS: cert is optional for clients, but validated when present.
+  client_auth_mode: "verify_if_given"
+
+file_api:
+  enabled: false
+  allowed_roots:
+    - "/etc/dev-agent"
+  max_file_size_bytes: 10485760

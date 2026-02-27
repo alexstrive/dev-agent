@@ -13,6 +13,8 @@ func NewRouter(handlers *Handlers, metrics HTTPMetrics, metricsHandler http.Hand
 	mux.HandleFunc("/healthz", instrument("/healthz", metrics, handlers.Healthz))
 	mux.HandleFunc("/v1/units/", instrument("/v1/units/{unit}/{operation}", metrics, handlers.Units))
 	mux.HandleFunc("/v1/jobs/", instrument("/v1/jobs/{job_id}", metrics, handlers.JobByID))
+	mux.HandleFunc("/v1/files/read", instrument("/v1/files/read", metrics, handlers.FilesRead))
+	mux.HandleFunc("/v1/files/write", instrument("/v1/files/write", metrics, handlers.FilesWrite))
 
 	if metricsHandler != nil {
 		mux.Handle("/metrics", instrumentHandler("/metrics", metrics, metricsHandler))

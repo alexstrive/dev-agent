@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -13,6 +16,7 @@ import (
 
 	"dev-agent/internal/api"
 	"dev-agent/internal/config"
+	"dev-agent/internal/files"
 	"dev-agent/internal/jobs"
 	"dev-agent/internal/observability"
 	"dev-agent/internal/systemctl"
@@ -65,20 +69,50 @@ func main() {
 	if cfg.Metrics.Enabled {
 		metricsHandler = metrics.Handler()
 	}
-	handlers := api.NewHandlers(scheduler, client, logger)
+
+	var fileService *files.Service
+	if cfg.FileAPI.Enabled {
+		fileService, err = files.NewService(cfg.FileAPI.AllowedRoots, cfg.FileAPI.MaxFileSizeBytes)
+		if err != nil {
+			logger.Error("failed to initialize file service", "error", err)
+			os.Exit(1)
+		}
+	}
+
+	handlers := api.NewHandlers(scheduler, client, fileService, logger)
 	router := api.NewRouter(handlers, metrics, metricsHandler)
+
+	tlsCfg, err := buildTLSConfig(cfg)
+	if err != nil {
+		logger.Error("failed to initialize tls config", "error", err)
+		os.Exit(1)
+	}
 
 	srv := &http.Server{
 		Addr:              cfg.HTTP.BindAddress,
 		Handler:           router,
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
+		TLSConfig:         tlsCfg,
 	}
 
 	errCh := make(chan error, 1)
 	go func() {
-		logger.Info("starting dev-agent", "addr", cfg.HTTP.BindAddress)
-		err := srv.ListenAndServe()
+		logger.Info(
+			"starting dev-agent",
+			"addr",
+			cfg.HTTP.BindAddress,
+			"tls_enabled",
+			cfg.TLS.Enabled,
+			"tls_client_auth_mode",
+			cfg.EffectiveClientAuthMode(),
+		)
+		var err error
+		if cfg.TLS.Enabled {
+			err = srv.ListenAndServeTLS(cfg.TLS.CertFile, cfg.TLS.KeyFile)
+		} else {
+			err = srv.ListenAndServe()
+		}
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -106,4 +140,34 @@ func main() {
 		os.Exit(1)
 	}
 	logger.Info("dev-agent stopped")
+}
+
+func buildTLSConfig(cfg config.Config) (*tls.Config, error) {
+	if !cfg.TLS.Enabled {
+		return nil, nil
+	}
+
+	clientAuth, err := cfg.TLSClientAuthType()
+	if err != nil {
+		return nil, err
+	}
+
+	tlsCfg := &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		ClientAuth: clientAuth,
+	}
+	if cfg.TLS.ClientCAFile == "" {
+		return tlsCfg, nil
+	}
+
+	caBytes, err := os.ReadFile(cfg.TLS.ClientCAFile)
+	if err != nil {
+		return nil, fmt.Errorf("read tls.client_ca_file: %w", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caBytes) {
+		return nil, errors.New("parse tls.client_ca_file: no valid certificates found")
+	}
+	tlsCfg.ClientCAs = pool
+	return tlsCfg, nil
 }
